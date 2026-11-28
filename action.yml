@@ -2,7 +2,7 @@ name: PawsOff
 description: Checks pull requests for AI-written changes to protected files and confirms the human approvals your policy requires.
 branding:
   icon: shield
-  color: blue
+  color: purple
 inputs:
   report-only:
     description: Report problems without failing the check

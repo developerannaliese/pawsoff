@@ -2,52 +2,59 @@
 
 Keep AI coding tools away from your sensitive data.
 
-One policy file (`.pawsoff.yml`) controls what AI tools can read and edit. Personal data is redacted on your machine before any AI sees it. Everything stays local — no server, no account, no telemetry.
+One policy file controls what AI tools can read and edit. Personal data is replaced with realistic fakes on your machine before any AI sees it. Everything stays local — no server, no account, no telemetry.
 
-**[Website](https://mdkt.dev/pawsoff)** · **[Privacy](PRIVACY.md)** · **[Deploy guide](DEPLOY.md)**
+**[Website](https://mdkt.dev/pawsoff)** · **[Privacy](PRIVACY.md)**
 
 ## What it does
 
 ```
-Real file                          What the AI sees
+Your file                          What the AI sees
 ─────────────────────────────      ─────────────────────────────
-Sarah Mitchell                     [NAME_1]
-sarah.mitchell@bigpond.com.au      [EMAIL_1]
-0412 345 678                       [PHONE_1]
-TFN: 123 456 782                   TFN: [TFN_1]
+Sarah Mitchell                     Olivia Walker
+sarah.mitchell@bigpond.com.au      olivia.walker@example.com
+0412 345 678                       0491 570 006
+TFN: 123 456 782                   TFN: 999 000 001
 ```
 
-When the AI writes `[EMAIL_1]` back into an edit, PawsOff swaps the real value in. The AI never sees the real data, your files stay correct.
+When the AI writes `Olivia Walker` back into an edit, PawsOff swaps `Sarah Mitchell` in locally. The AI never sees the real data. Your files stay correct.
 
-## Install
+## Quick start
 
 ```bash
-npx pawsoff init --claude
+npx pawsoff init                 # creates .pawsoff.yml, detects your AI tools
+pawsoff scan customers.csv       # see what PII is in a file
+pawsoff run claude               # start Claude Code through the local proxy
 ```
 
-This creates `.pawsoff.yml` with example rules, installs Claude Code hooks, and hides protected paths from other AI tools (Cursor, Windsurf, Gemini Code Assist, Aider).
+That's it. PawsOff runs a local proxy on `127.0.0.1` — all AI traffic goes through it and real data is replaced before it leaves your machine. If PawsOff stops, the proxy stops. Nothing gets through unprotected.
 
 Requires **Node.js 22.5+** (uses built-in SQLite for the encrypted local vault).
 
-## The policy
+## The policy file
+
+Create `.pawsoff.yml` at the root of your project. **All paths are relative to this file** — `secrets/**` means the `secrets/` folder in your repo.
 
 ```yaml
 version: 1
 rules:
-  - path: "secrets/**"
-    ai_read: block              # AI can't see these at all
+  - path: "secrets/**"              # relative to project root
+    ai_read: block                  # AI can't see these at all
+
   - path: "customers/**"
-    ai_read: redact             # PII replaced before AI reads
+    ai_read: redact                 # PII replaced before AI reads
+
   - path: ".github/workflows/**"
-    ai_edit: block              # humans only
+    ai_edit: block                  # humans only
+
   - path: "payments/**"
-    ai_edit: review             # AI can edit after human approval
+    ai_edit: review                 # AI can edit after you approve
     reviewers: 2
 
 redact:
   enabled: true
-  mode: fake                    # realistic stand-ins, or "placeholder" for [NAME_1]
-  # local_model: "ollama:llama3.2"   # optional local AI for extra detection
+  mode: fake                        # realistic fakes, or "placeholder" for [NAME_1]
+  # local_model: "ollama:pawsoff-detect"   # optional: catches names patterns miss
 ```
 
 | Setting | What it does |
@@ -55,102 +62,114 @@ redact:
 | `ai_read: block` | AI tools can't read, search, or print the file |
 | `ai_read: redact` | AI sees the file with PII replaced |
 | `ai_edit: block` | AI can read but never edit |
-| `ai_edit: review` | AI can edit after human approves; PR needs human approvals |
-| `ai_edit: warn` | Allowed but logged and flagged on the PR |
+| `ai_edit: review` | AI can edit after you approve; PR needs human approvals |
+| `ai_edit: warn` | Allowed but logged and flagged |
 
 ## What it catches
 
-PII detection runs locally using pattern matching and official checksums:
-
-- **Emails** and **phone numbers** (Australian mobile + landline)
-- **TFNs** (ATO weighted checksum), **ABNs** (mod-89), **Medicare** (mod-10)
-- **Credit cards** (Luhn), **BSBs** and **account numbers**
-- **Addresses**, **dates of birth**, **labelled names**
-- **Secrets**: API keys, tokens, passwords, private keys
-- **CSV columns**: header says `full_name` or `email` → whole column redacted
+**Pattern matching** (built in, zero deps):
+- Emails, phone numbers (AU mobile + landline)
+- TFNs (ATO checksum), ABNs (mod-89), Medicare (mod-10)
+- Credit cards (Luhn), BSBs, account numbers
+- Addresses, dates of birth, labelled names
+- API keys, tokens, passwords, private keys, connection strings
+- CSV/TSV columns by header name (`full_name`, `email` → whole column redacted)
 
 Checksums prevent false positives — a random 9-digit number won't be flagged as a TFN.
 
-**Optional local AI**: Add `local_model: "ollama:llama3.2"` to catch names in free text the patterns miss. Runs on your laptop only.
+**Local AI model** (optional, via [Ollama](https://ollama.ai)):
 
-## Three layers
-
-### 1. On your machine
-
-Claude Code hooks intercept every tool call. Reads get redacted copies. Edits to protected files are blocked or require approval. Stand-ins are swapped back to real values locally.
-
-### 2. The gateway agent
+Patterns can't catch names in free text like _"Spoke with Rebecca Chen about Q3."_ A local model can:
 
 ```bash
-pawsoff run claude    # or: pawsoff run codex
+ollama create pawsoff-detect -f model/Modelfile   # from this repo
 ```
 
-Proxies all API traffic through a local agent on `127.0.0.1`. Every message, file content, and command output is scrubbed before it leaves your machine. Replies are restored before the tool acts on them. Supports both Anthropic and OpenAI API formats.
+```yaml
+redact:
+  local_model: "ollama:pawsoff-detect"
+```
 
-### 3. On the pull request
+The model also detects prompt injection attempts, confidential figures, and customer IDs. It runs on your laptop — text never leaves the machine. If Ollama isn't running, PawsOff uses patterns only.
 
-A GitHub Action detects AI-written changes (commit trailers, bot accounts, edit log), fails the check if they touch blocked files, and requires the human approvals the policy asks for. The base branch's policy is used, so a PR can't loosen its own rules.
+**Uncertain findings**: When the model isn't sure, `pawsoff scan` shows them separately. Run `pawsoff confirm <file>` to approve them into the vault — they'll be auto-redacted from then on.
+
+## How it works
+
+### 1. Local proxy (recommended)
+
+```bash
+pawsoff run claude       # or: pawsoff run codex, pawsoff run aider
+```
+
+All API traffic goes through `127.0.0.1`. Outgoing messages are scrubbed. Replies have real values restored before the tool acts on them. Supports Anthropic and OpenAI API formats, including streaming.
+
+### 2. Claude Code hooks (optional extra layer)
+
+```bash
+pawsoff init --claude
+```
+
+Installs pre/post hooks that intercept every file read and edit. If the hook crashes, it blocks the action (fail-closed). Hooks are a second layer — the proxy is the primary protection.
+
+### 3. Pull request check
 
 ```yaml
 # .github/workflows/pawsoff.yml
-- uses: developerannaliese/pawsoff@main
+name: PawsOff
+on: [pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: developerannaliese/pawsoff@main
 ```
+
+Detects AI-written changes (commit trailers, bot accounts, edit log), fails the check if they touch blocked files, and requires the human approvals your policy asks for. Uses the **base branch's** policy, so a PR can't loosen its own rules.
 
 ## Commands
 
 | Command | What it does |
 |---------|-------------|
-| `pawsoff init [--claude]` | Create policy; `--claude` installs Claude Code hooks |
-| `pawsoff scan <file>` | Show what PII a file contains |
-| `pawsoff redact <file> [--fake]` | Print the file as AI would see it |
-| `pawsoff check <path>` | Show what an AI edit needs |
+| `pawsoff init` | Create policy, detect AI tools, install hooks |
+| `pawsoff run <tool>` | Start proxy + run an AI tool through it |
+| `pawsoff scan <file>` | Show what PII a file contains (by severity) |
+| `pawsoff redact <file>` | Print the file as an AI tool would see it |
+| `pawsoff confirm <file>` | Review uncertain findings, map them for redaction |
+| `pawsoff check <path>` | Show what an AI edit to each path needs |
 | `pawsoff rules` | List rules in force |
-| `pawsoff sync` | Copy hidden-file rules to all AI tools' ignore settings |
-| `pawsoff run <cmd>` | Start gateway + run a tool through it (`claude`, `codex`, etc.) |
-| `pawsoff gateway` | Run the gateway on its own (port 4480) |
-| `pawsoff popup` | Live companion window with today's activity |
-| `pawsoff ui` | Local dashboard |
+| `pawsoff sync` | Copy hidden-file rules to all AI tools |
+| `pawsoff gateway` | Run the proxy on its own (port 4480) |
+| `pawsoff popup` | Live companion window + native notifications |
+| `pawsoff ui` | Local dashboard (this machine only) |
 | `pawsoff sessions` | List recent AI sessions |
-| `pawsoff clear --session <id>` | Clear one session's data |
-| `pawsoff clear --older-than <days>` | Clear old events |
-| `pawsoff pr-check` | Check a pull request (in GitHub Actions) |
+| `pawsoff clear` | Clean up local data (`--session`, `--vault`, `--all`) |
+| `pawsoff pr-check` | Check a pull request (runs in GitHub Actions) |
 | `pawsoff verify-log` | Confirm the edit log hasn't been tampered with |
 
 ## AI tool support
 
-| Tool | File hiding | Pre-edit hooks | Gateway (prompt redaction) |
-|------|------------|---------------|--------------------------|
-| Claude Code | `.claude/settings.json` | Yes | `pawsoff run claude` |
-| Codex CLI | ignore files | Planned | `pawsoff run codex` |
-| Cursor | `.cursorignore` | — | — |
-| Windsurf | `.codeiumignore` | — | — |
-| Aider | `.aiderignore` | — | `OPENAI_BASE_URL` |
-| Gemini Code Assist | `.aiexclude` | — | — |
-| Copilot | GitHub content exclusion | — | — |
+| Tool | File hiding | Hooks | Gateway |
+|------|-----------|-------|---------|
+| Claude Code | ✓ | ✓ | `pawsoff run claude` |
+| Codex CLI | ✓ | — | `pawsoff run codex` |
+| Aider | ✓ | — | `pawsoff run aider` |
+| Cursor | ✓ | — | — |
+| Windsurf | ✓ | — | — |
+| Gemini Code Assist | ✓ | — | — |
+| Copilot | ✓ | — | — |
 
-All tools get file-hiding via `pawsoff sync`. The PR check catches AI changes regardless.
+All tools get file-hiding via `pawsoff sync`. The PR check catches AI changes regardless of which tool made them.
 
 ## Privacy
 
-- **Local database**: `~/.pawsoff/pawsoff.db` (SQLite). Real values encrypted with AES-256-GCM. Activity stored as counts and file names, never values.
-- **No telemetry, no account, no PawsOff server.** The only network connections are the ones your AI tools already make (with stand-ins in place of real data).
-- **Privacy test**: fails if any unexpected network call is added to the codebase.
+- **Everything is local.** `~/.pawsoff/pawsoff.db` (SQLite). Real values encrypted with AES-256-GCM.
+- **No telemetry, no account, no PawsOff server.** The only network connections are the ones your AI tools already make — with fakes in place of real data.
+- **Privacy test** in the test suite fails if any unexpected network call is added to the codebase.
+- **51 tests** covering policy enforcement, redaction round-trips, gateway streaming, hook fail-closed behavior, checksum validation, and privacy guarantees.
 
 See [PRIVACY.md](PRIVACY.md).
-
-## Project structure
-
-```
-bin/pawsoff.js           CLI
-lib/                     Policy engine, hooks, redaction, gateway, audit log, sync
-.claude-plugin/          Claude Code plugin
-hooks/                   Hook definitions
-action.yml               GitHub Action
-vscode-extension/        VS Code / Cursor / Windsurf extension
-site/                    Landing page
-examples/                GitHub workflow
-test/                    35 tests
-```
 
 ## License
 

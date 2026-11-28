@@ -1,14 +1,60 @@
 #!/usr/bin/env node
 'use strict';
 
+// ── Node.js version check ───────────────────────────────────────────────
+const NODE_MIN = [22, 5];
+const [nodeMaj, nodeMin] = process.versions.node.split('.').map(Number);
+const NODE_OK = nodeMaj > NODE_MIN[0] || (nodeMaj === NODE_MIN[0] && nodeMin >= NODE_MIN[1]);
+// Warn on startup for user-facing commands; the hook and redact-stream still work on older Node.
+const USER_COMMANDS = new Set(['init', 'scan', 'redact', 'check', 'rules', 'sync', 'gateway', 'run', 'popup', 'ui', 'sessions', 'clear', 'verify-log', 'pr-check']);
+if (!NODE_OK && USER_COMMANDS.has((process.argv[2] || '').replace(/^-+/, ''))) {
+  process.stderr.write(
+    `Note: PawsOff works best with Node.js ${NODE_MIN.join('.')}+ (you have ${process.versions.node}).\n` +
+    `The encrypted vault needs built-in SQLite from ${NODE_MIN.join('.')}. Run: nvm install ${NODE_MIN[0]}\n\n`
+  );
+}
+
 const fs = require('fs');
 const path = require('path');
-const { loadPolicy, decide, decideRead, relativeToRoot } = require('../lib/policy');
+const { loadPolicy, decide, decideRead, shouldRedact, relativeToRoot } = require('../lib/policy');
 const { runHook } = require('../lib/hook');
 const { prCheck, VERSION } = require('../lib/pr-check');
 const ledger = require('../lib/ledger');
 const { sync } = require('../lib/sync');
 const redact = require('../lib/redact');
+
+// ── Terminal colours (zero deps, respects NO_COLOR) ─────────────────────
+const useColor = !process.env.NO_COLOR && !process.argv.includes('--no-color') && process.stdout.isTTY;
+const c = {
+  bold:  (s) => useColor ? `\x1b[1m${s}\x1b[22m` : s,
+  dim:   (s) => useColor ? `\x1b[2m${s}\x1b[22m` : s,
+  red:   (s) => useColor ? `\x1b[31m${s}\x1b[39m` : s,
+  green: (s) => useColor ? `\x1b[32m${s}\x1b[39m` : s,
+  yellow:(s) => useColor ? `\x1b[33m${s}\x1b[39m` : s,
+  blue:  (s) => useColor ? `\x1b[34m${s}\x1b[39m` : s,
+  cyan:  (s) => useColor ? `\x1b[36m${s}\x1b[39m` : s,
+};
+const ok = (s) => `${c.green('✓')} ${s}`;
+const no = (s) => `${c.red('✗')} ${s}`;
+
+const PAW = `
+  /\\_/\\
+ ( o.o )  ${c.bold('PawsOff')} ${c.dim('v' + VERSION)}
+  > ^ <   Keep AI tools away from your data.
+`;
+
+// ── Levenshtein distance for "did you mean?" suggestions ────────────────
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  const d = Array.from({ length: m + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= n; j++) d[0][j] = j;
+  for (let i = 1; i <= m; i++)
+    for (let j = 1; j <= n; j++)
+      d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] !== b[j-1] ? 1 : 0));
+  return d[m][n];
+}
+
+const COMMANDS = ['init', 'check', 'rules', 'scan', 'redact', 'confirm', 'sync', 'hook', 'gateway', 'run', 'popup', 'ui', 'sessions', 'clear', 'pr-check', 'verify-log', 'help', 'version'];
 
 const SAMPLE_POLICY = `# PawsOff policy: which files AI coding tools may change.
 # ai_read: block   AI tools may not open, search or print these files
@@ -67,35 +113,25 @@ redact:
 `;
 
 function usage() {
-  console.log(`PawsOff ${VERSION}: keep AI coding tools away from files that need a human.
+  console.log(PAW);
+  console.log(`${c.bold('Usage:')}
+  ${c.cyan('pawsoff init')} [--claude]        Create .pawsoff.yml; auto-detects and configures AI tools
+  ${c.cyan('pawsoff scan')} <file> [...]      Show what personal or confidential data a file contains
+  ${c.cyan('pawsoff redact')} <file> [--fake] Print the file as an AI tool would see it
+  ${c.cyan('pawsoff confirm')} <file>         Review uncertain findings and map them for redaction
+  ${c.cyan('pawsoff check')} <path> [...]     Show what an AI edit to each path needs
+  ${c.cyan('pawsoff rules')}                  List the rules in force
+  ${c.cyan('pawsoff sync')}                   Copy hidden-file rules to all AI tools' ignore settings
+  ${c.cyan('pawsoff run')} <command...>       Start the agent and run an AI tool through it
+  ${c.cyan('pawsoff gateway')} [--port 4480]  Run the local redacting proxy on its own
+  ${c.cyan('pawsoff ui')} [--port 4477]       Open the local dashboard (this machine only)
+  ${c.cyan('pawsoff popup')}                  Live companion window + native notifications
+  ${c.cyan('pawsoff pr-check')} [options]     Check a pull request (in GitHub Actions)
+  ${c.cyan('pawsoff verify-log')}             Confirm the edit log hasn't been tampered with
+  ${c.cyan('pawsoff sessions')}               List recent AI sessions
+  ${c.cyan('pawsoff clear')} [options]        Clean up local data
 
-Usage:
-  pawsoff init [--claude]        Create .pawsoff.yml here; --claude also installs the Claude Code hooks
-  pawsoff check <path> [...]     Show what an AI edit to each path needs
-  pawsoff rules                  List the rules in force
-  pawsoff sync                   Copy hidden-file rules into Cursor, Windsurf, Gemini,
-                                 Aider and Claude Code ignore settings
-  pawsoff scan <file> [...]      Show what personal or confidential data a file contains
-  pawsoff redact <file> [--fake] Print the file as an AI tool would see it
-  pawsoff hook                   Claude Code hook (reads hook JSON on stdin)
-  pawsoff pr-check [options]     Check a pull request or a commit range
-      --base <ref> --head <ref>  Commit range (defaults come from GitHub Actions)
-      --report-only              Report problems without failing
-      --evidence <file>          Write the signed-off evidence record as JSON
-  pawsoff verify-log             Check the edit log hasn't been tampered with
-  pawsoff ui [--port 4477]       Open the local dashboard (this machine only)
-  pawsoff popup                  Small live window in the corner of the screen, plus
-                                 notifications when something is stopped
-  pawsoff gateway [--port 4480]  Run the local agent: AI traffic goes through it and
-                                 real data is swapped for stand-ins before it leaves
-  pawsoff run <command...>       Start the agent and run an AI tool through it,
-                                 e.g. pawsoff run claude
-  pawsoff clear [options]        Clean up local data
-      --session <id>             Clear events for one session
-      --older-than <days>        Clear events older than N days
-      --vault                    Clear the vault (placeholder mappings) for this repo
-      --all                      Clear everything for this repo
-  pawsoff sessions               List recent sessions
+  ${c.dim('More: pawsoff <command> --help    Docs: https://mdkt.dev/pawsoff')}
 `);
 }
 
@@ -118,12 +154,17 @@ function installClaudeHooks(dir) {
   if (fs.existsSync(settingsFile)) {
     settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
   }
-  const command = `"${process.execPath}" "${path.resolve(__dirname, 'pawsoff.js')}" hook`;
+  // Use a bash wrapper script that finds the right node at runtime.
+  // This survives nvm version switches, PATH changes, and stale caches.
+  const hookScript = path.resolve(__dirname, 'pawsoff-hook.sh');
+  const command = `bash "${hookScript}"`;
   settings.hooks = settings.hooks || {};
   const add = (event, matcher) => {
     const list = (settings.hooks[event] = settings.hooks[event] || []);
-    const already = list.some((m) => (m.hooks || []).some((h) => String(h.command || '').includes('pawsoff')));
-    if (!already) list.push({ matcher, hooks: [{ type: 'command', command }] });
+    // Remove any existing pawsoff hooks (may have stale nvm paths) and re-add.
+    const filtered = list.filter((m) => !(m.hooks || []).some((h) => String(h.command || '').includes('pawsoff')));
+    filtered.push({ matcher, hooks: [{ type: 'command', command }] });
+    settings.hooks[event] = filtered;
   };
   add('PreToolUse', 'Edit|Write|MultiEdit|NotebookEdit|Bash|Read|NotebookRead|Grep|Glob|LS');
   add('PostToolUse', 'Edit|Write|MultiEdit|NotebookEdit|Read');
@@ -136,10 +177,27 @@ async function main() {
   const [cmd, ...args] = process.argv.slice(2);
 
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') return usage();
-  if (cmd === '--version' || cmd === 'version') return console.log(VERSION);
+  if (cmd === '--version' || cmd === 'version') return console.log(`PawsOff v${VERSION}`);
 
   if (cmd === 'hook') {
-    const res = runHook(readStdin(), process.env);
+    // Fail closed: if the hook crashes, deny the action rather than letting
+    // unredacted content through. This is the most important safety property.
+    let res;
+    try {
+      res = runHook(readStdin(), process.env);
+    } catch (e) {
+      res = {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: `PawsOff crashed: ${e.message}. Blocking this action to prevent unredacted data from leaking. Fix the issue and retry, or run: pawsoff init --claude`,
+          },
+        }),
+        stderr: `PawsOff hook error: ${e.message}`,
+      };
+    }
     if (res.stdout) process.stdout.write(res.stdout + '\n');
     if (res.stderr) process.stderr.write(res.stderr + '\n');
     process.exitCode = res.exitCode;
@@ -149,54 +207,107 @@ async function main() {
   if (cmd === 'init') {
     const dir = process.cwd();
     const file = path.join(dir, '.pawsoff.yml');
-    if (fs.existsSync(file)) console.log('.pawsoff.yml already exists; leaving it as it is.');
+
+    // ── Detect AI tools ──
+    const detected = [];
+    if (fs.existsSync(path.join(dir, '.claude')) || fs.existsSync(path.join(dir, '.claude', 'settings.json'))) detected.push('Claude Code');
+    if (fs.existsSync(path.join(dir, '.cursorignore')) || fs.existsSync(path.join(require('os').homedir(), '.cursor'))) detected.push('Cursor');
+    if (fs.existsSync(path.join(dir, '.codeiumignore'))) detected.push('Windsurf');
+    if (fs.existsSync(path.join(dir, '.aiderignore'))) detected.push('Aider');
+    if (fs.existsSync(path.join(dir, '.github', 'copilot'))) detected.push('Copilot');
+
+    if (detected.length) console.log(ok(`Detected: ${c.bold(detected.join(', '))}`));
+    else console.log(c.dim('  No AI tools detected yet — PawsOff will work when you install one.'));
+
+    // ── Create policy ──
+    if (fs.existsSync(file)) console.log(c.dim('  .pawsoff.yml already exists; leaving it as it is.'));
     else {
       fs.writeFileSync(file, SAMPLE_POLICY);
-      console.log('Created .pawsoff.yml with example rules. Edit the paths to match your repo.');
+      console.log(ok('Created .pawsoff.yml with example rules'));
     }
-    if (args.includes('--claude')) {
+
+    // ── Install Claude hooks (auto if detected, or if --claude) ──
+    if (args.includes('--claude') || detected.includes('Claude Code')) {
       const s = installClaudeHooks(dir);
-      console.log(`Installed Claude Code hooks in ${path.relative(dir, s)}.`);
+      console.log(ok(`Installed Claude Code hooks in ${c.dim(path.relative(dir, s))}`));
     }
+
+    // ── Sync ignore rules ──
     const out = sync(loadPolicy(dir));
-    console.log(`Hid ${out.patterns.length} path(s) from AI tools in: ${out.written.map((w) => w.file).join(', ')}.`);
-    console.log('Commit .pawsoff.yml and .pawsoff/ledger.jsonl so pull request checks can see them.');
+    if (out.written.length) {
+      const tools = out.written.map((w) => w.tool).join(', ');
+      console.log(ok(`Synced ignore rules to ${tools}`));
+    }
+    console.log(ok(`Hid ${c.bold(out.patterns.length)} path(s) from AI tools`));
+
+    // ── Scan for sensitive files ──
+    const sensitive = [];
+    const walk = (d, depth) => {
+      if (depth > 3) return;
+      try {
+        for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+          if (ent.name.startsWith('.') && ent.name !== '.env' && !ent.name.startsWith('.env.')) continue;
+          if (ent.name === 'node_modules' || ent.name === '.git') continue;
+          const full = path.join(d, ent.name);
+          if (ent.isDirectory()) {
+            if (['secrets', 'private', 'credentials'].includes(ent.name)) sensitive.push(path.relative(dir, full) + '/');
+            else walk(full, depth + 1);
+          } else if (/^\.env($|\.)/.test(ent.name) || /\.(pem|key)$/.test(ent.name)) {
+            sensitive.push(path.relative(dir, full));
+          }
+        }
+      } catch (e) { /* permission denied, skip */ }
+    };
+    walk(dir, 0);
+    if (sensitive.length) {
+      console.log(ok(`Found ${c.bold(sensitive.length)} sensitive file(s) already protected by default rules:`));
+      for (const s of sensitive.slice(0, 8)) console.log(`  ${c.dim('•')} ${s}`);
+      if (sensitive.length > 8) console.log(`  ${c.dim(`…and ${sensitive.length - 8} more`)}`);
+    }
+
+    console.log(`\n${c.dim('Next:')} Edit .pawsoff.yml to match your project, then run ${c.cyan('pawsoff scan <file>')} to test.`);
+    console.log(c.dim('Commit .pawsoff.yml and .pawsoff/ledger.jsonl so pull request checks can see them.'));
     return;
   }
 
   if (cmd === 'check' || cmd === 'rules') {
     const policy = loadPolicy(process.cwd());
     if (!policy) {
-      console.log('No .pawsoff.yml found here or in any parent folder. Run "pawsoff init".');
+      console.log(`No .pawsoff.yml found. Run ${c.cyan('pawsoff init')} to create one with example rules.`);
       process.exitCode = 1;
       return;
     }
     if (cmd === 'rules') {
-      console.log(`Policy: ${policy.file}`);
+      console.log(`${c.dim('Policy:')} ${path.relative(process.cwd(), policy.file) || policy.file}\n`);
+      const colorAction = (a) => ({ hidden: c.red, block: c.red, review: c.yellow, warn: c.yellow, allow: c.green, redact: c.blue }[a] || c.dim);
       for (const r of policy.rules) {
-        const extra = r.ai_edit === 'review' ? ` (${r.reviewers || 1} reviewer${(r.reviewers || 1) === 1 ? '' : 's'}${r.team ? ' from ' + r.team : ''})` : '';
-        const label = r.ai_read === 'block' ? 'hidden' : r.ai_edit;
-        console.log(`  ${label.padEnd(6)} ${r.path}${extra}${r.builtIn ? '  [built in]' : ''}`);
+        const extra = r.ai_edit === 'review' ? ` ${c.dim(`(${r.reviewers || 1} reviewer${(r.reviewers || 1) === 1 ? '' : 's'}${r.team ? ' from ' + r.team : ''})`)}` : '';
+        const label = r.ai_read === 'block' ? 'hidden' : r.ai_read === 'redact' ? 'redact' : r.ai_edit;
+        const bi = r.builtIn ? c.dim('  [built-in]') : '';
+        console.log(`  ${colorAction(label)(label.padEnd(6))} ${r.path}${extra}${bi}`);
       }
       return;
     }
     if (!args.length) return usage();
     let worst = 0;
+    const colorAction = (a) => ({ block: c.red, hidden: c.red, review: c.yellow, warn: c.yellow, allow: c.green }[a] || c.dim);
     for (const a of args) {
       const rel = relativeToRoot(policy, a, process.cwd());
       if (!rel) {
-        console.log(`${a}: outside this repo`);
+        console.log(`${c.dim(a)}: outside this repo`);
         continue;
       }
       const d = decide(policy, rel);
       const hidden = decideRead(policy, rel);
       if (hidden.action === 'block') {
-        console.log(`${rel}: hidden from AI (may not read or edit) [${hidden.rules.join(', ')}]`);
+        console.log(`${c.bold(rel)}: ${c.red('hidden from AI')} (may not read or edit) ${c.dim('[' + hidden.rules.join(', ') + ']')}`);
         worst = Math.max(worst, 2);
         continue;
       }
+      const isRedacted = shouldRedact(policy, rel);
       const needs = { allow: 'AI may edit', warn: 'AI may edit; logged and flagged', review: `AI edit needs human approval, then ${d.reviewers || 1} PR approval(s)`, block: 'AI may not edit' }[d.action];
-      console.log(`${rel}: ${needs}${d.rules.length ? ` [${d.rules.join(', ')}]` : ''}`);
+      const readNote = isRedacted ? ` ${c.blue('(PII redacted before AI reads)')}` : '';
+      console.log(`${c.bold(rel)}: ${colorAction(d.action)(needs)}${readNote}${d.rules.length ? ` ${c.dim('[' + d.rules.join(', ') + ']')}` : ''}`);
       if (d.action === 'block') worst = Math.max(worst, 2);
     }
     process.exitCode = worst;
@@ -208,6 +319,10 @@ async function main() {
     const policy = loadPolicy(root);
     const types = policy && policy.redact ? policy.redact.types : redact.ALL_TYPES;
     const allowEmails = policy && policy.redact ? policy.redact.allowEmails : [];
+    // Load local model config from policy for scan/redact commands
+    const localModel = policy && policy.redact && policy.redact.localModel;
+    const localModelUrl = policy && policy.redact && policy.redact.localModelUrl;
+    const { detectWithLocalModel } = require('../lib/local-model');
     if (cmd === 'redact-stream') {
       const vault = new redact.Vault(policy ? policy.root : root);
       const r = redact.redactText(readStdin(), { types, allowEmails, vault });
@@ -221,20 +336,88 @@ async function main() {
     let total = 0;
     const { extractText, isDocument } = require('../lib/extract');
     const mode = args.includes('--fake') || (policy && policy.redact && policy.redact.mode === 'fake') ? 'fake' : 'placeholder';
-    // Use a temporary vault so each unique value gets a distinct stand-in.
     const vault = cmd === 'redact' ? new redact.Vault(policy ? policy.root : root) : null;
+
+    const HIGH_TYPES = new Set(['secret']);
+    const MED_TYPES = new Set(['tfn', 'abn', 'medicare', 'card', 'bank']);
+
     for (const f of files) {
-      const text = isDocument(f) ? extractText(path.resolve(f)) : fs.readFileSync(f, 'utf8');
+      if (!fs.existsSync(f)) {
+        console.error(c.red(`File not found: ${f}`));
+        continue;
+      }
+      let text;
+      try {
+        text = isDocument(f) ? extractText(path.resolve(f)) : fs.readFileSync(f, 'utf8');
+      } catch (e) {
+        if (e.code === 'EACCES') { console.error(c.red(`Permission denied: ${f}`)); continue; }
+        throw e;
+      }
       if (text === null) {
         console.log(`${f}: can't read this document type here`);
         continue;
       }
-      const r = redact.redactText(text, { types, allowEmails, filePath: f, mode, vault });
+      // Run local model if configured
+      const extraFindings = localModel ? detectWithLocalModel(text, { localModel, localModelUrl, timeoutMs: 30000 }) : [];
+      const r = redact.redactText(text, { types, allowEmails, filePath: f, mode, vault, extraFindings, confirm: !!localModel });
       total += r.count;
-      if (cmd === 'redact') process.stdout.write(r.text);
-      else {
+      if (cmd === 'redact') {
+        process.stdout.write(r.text);
+        const parts = [];
+        if (r.count) parts.push(`${r.count} value(s) redacted`);
+        if (extraFindings.length) parts.push(`${extraFindings.length} from local model`);
+        if (r.uncertain && r.uncertain.length) parts.push(`${r.uncertain.length} unsure — run pawsoff scan to review`);
+        if (parts.length) console.error(c.dim(`\n[PawsOff: ${parts.join(', ')}]`));
+      } else {
+        // ── Detailed scan output ──
+        if (!r.count && (!r.uncertain || !r.uncertain.length)) {
+          console.log(ok(`${c.bold(f)}: No personal or confidential data found. This file is safe for AI tools.`));
+          continue;
+        }
+        const findings = redact.findAll(text, { types, allowEmails, filePath: f, extraFindings });
+        const lines = text.split('\n');
+        const lineStarts = [];
+        { let pos = 0; for (const l of lines) { lineStarts.push(pos); pos += l.length + 1; } }
+        const lineOf = (offset) => { for (let i = lineStarts.length - 1; i >= 0; i--) if (offset >= lineStarts[i]) return i; return 0; };
+        const maskValue = (v) => v.length <= 4 ? '•'.repeat(v.length) : v[0] + '•'.repeat(Math.min(12, v.length - 2)) + v[v.length - 1];
+
+        console.log(`\n${c.bold(f)}:`);
+        const groups = { high: [], med: [], low: [], unsure: [] };
+        for (const fi of findings) {
+          const severity = fi.priority === 50 || fi.priority === -1 || HIGH_TYPES.has(fi.type)
+            ? 'high' : MED_TYPES.has(fi.type) ? 'med' : 'low';
+          const ln = lineOf(fi.start) + 1;
+          const val = text.slice(fi.start, fi.end);
+          groups[severity].push({ label: fi.label, line: ln, masked: maskValue(val), value: val });
+        }
+        // Add uncertain findings (from local model, low confidence)
+        if (r.uncertain && r.uncertain.length) {
+          for (const u of r.uncertain) {
+            const ln = lineOf(u.start) + 1;
+            const val = text.slice(u.start, u.end);
+            groups.unsure.push({ label: u.label, line: ln, masked: maskValue(val), value: val });
+          }
+        }
+        const showGroup = (name, color, items) => {
+          if (!items.length) return;
+          console.log(`  ${color(name.toUpperCase())} ${c.dim(`(${items.length})`)}`);
+          for (const it of items) {
+            console.log(`    ${c.dim('Line ' + String(it.line).padStart(4))}  ${color(it.label.padEnd(12))} ${c.dim(it.masked)}`);
+          }
+        };
+        showGroup('high', c.red, groups.high);
+        showGroup('medium', c.yellow, groups.med);
+        showGroup('low', c.blue, groups.low);
+        if (groups.unsure.length) {
+          console.log(`  ${c.dim('UNSURE')} ${c.dim(`(${groups.unsure.length}) — PawsOff isn't sure about these:`)}`);
+          for (const it of groups.unsure) {
+            console.log(`    ${c.dim('Line ' + String(it.line).padStart(4))}  ${c.dim(it.label.padEnd(12))} ${it.masked}`);
+          }
+          console.log(`\n  ${c.dim('To always redact these, run:')} ${c.cyan('pawsoff confirm ' + f)}`);
+        }
+
         const what = Object.entries(r.summary).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(', ');
-        console.log(`${f}: ${r.count ? what : 'nothing found'}`);
+        console.log(`\n  ${c.bold(String(r.count))} finding(s): ${what}`);
       }
     }
     if (vault) vault.save();
@@ -242,16 +425,71 @@ async function main() {
     return;
   }
 
+  if (cmd === 'confirm') {
+    // Confirm uncertain findings into the vault so they're always redacted.
+    const root = argValue(args, '--root') || process.cwd();
+    const policy = loadPolicy(root);
+    if (!policy) {
+      console.log(`No .pawsoff.yml found. Run ${c.cyan('pawsoff init')} to create one.`);
+      process.exitCode = 1;
+      return;
+    }
+    const localModel = policy.redact && policy.redact.localModel;
+    const localModelUrl = policy.redact && policy.redact.localModelUrl;
+    if (!localModel) {
+      console.log(`${c.dim('No local_model configured in .pawsoff.yml. Add one to detect uncertain findings:')}`);
+      console.log(`  ${c.cyan('redact:')}\n    ${c.cyan('local_model: "ollama:pawsoff-detect"')}`);
+      return;
+    }
+    const { detectWithLocalModel } = require('../lib/local-model');
+    const types = policy.redact.types || redact.ALL_TYPES;
+    const allowEmails = policy.redact.allowEmails || [];
+    const files = args.filter((a) => !a.startsWith('--') && a !== argValue(args, '--root'));
+    if (!files.length) { console.log(`Usage: ${c.cyan('pawsoff confirm <file> [...]')}`); return; }
+
+    const vault = new redact.Vault(policy.root);
+    const mode = policy.redact.mode === 'fake' ? 'fake' : 'placeholder';
+    let confirmed = 0;
+
+    for (const f of files) {
+      if (!fs.existsSync(f)) { console.error(c.red(`File not found: ${f}`)); continue; }
+      const text = fs.readFileSync(f, 'utf8');
+      const extraFindings = detectWithLocalModel(text, { localModel, localModelUrl, timeoutMs: 30000 });
+      const r = redact.redactText(text, { types, allowEmails, filePath: f, vault, mode, extraFindings, confirm: true });
+
+      if (!r.uncertain || !r.uncertain.length) {
+        console.log(ok(`${c.bold(f)}: Nothing uncertain — all findings are already mapped.`));
+        continue;
+      }
+
+      console.log(`\n${c.bold(f)}: ${r.uncertain.length} uncertain finding(s)\n`);
+      for (let i = 0; i < r.uncertain.length; i++) {
+        const u = r.uncertain[i];
+        const val = text.slice(u.start, u.end);
+        // Confirm all uncertain findings into the vault (non-interactive for now)
+        vault.placeholderFor(u.label, val, mode);
+        confirmed++;
+        const ph = vault.placeholderFor(u.label, val, mode);
+        console.log(ok(`${c.bold(val)} ${c.dim('→')} ${c.blue(ph)} ${c.dim('(' + u.label + ')')}`));
+      }
+    }
+    vault.save();
+    if (confirmed) {
+      console.log(`\n${ok(`Confirmed ${c.bold(confirmed)} value(s). They'll be auto-redacted from now on.`)}`);
+    }
+    return;
+  }
+
   if (cmd === 'sync') {
     const policy = loadPolicy(process.cwd());
     if (!policy) {
-      console.log('No .pawsoff.yml found. Run "pawsoff init".');
+      console.log(`No .pawsoff.yml found. Run ${c.cyan('pawsoff init')} to create one.`);
       process.exitCode = 1;
       return;
     }
     const out = sync(policy);
-    for (const w of out.written) console.log(`  ${w.file.padEnd(22)} ${w.tool}`);
-    console.log(`Hid ${out.patterns.length} path(s) from AI tools.`);
+    for (const w of out.written) console.log(ok(`${w.file.padEnd(22)} ${c.dim(w.tool)}`));
+    console.log(`\n${ok(`Hid ${c.bold(out.patterns.length)} path(s) from AI tools.`)}`);
     if (out.copilot) console.log('\n' + out.copilot);
     return;
   }
@@ -330,9 +568,9 @@ async function main() {
     const root = policy ? policy.root : process.cwd();
     const entries = ledger.readLedger(root);
     const v = ledger.verifyEntries(entries);
-    if (v.ok) console.log(`Edit log intact: ${v.count} entr${v.count === 1 ? 'y' : 'ies'}${v.head ? `, head ${v.head.slice(0, 16)}…` : ''}.`);
+    if (v.ok) console.log(ok(`Edit log intact: ${v.count} entr${v.count === 1 ? 'y' : 'ies'}${v.head ? `, head ${v.head.slice(0, 16)}…` : ''}.`));
     else {
-      console.log(`Edit log broken: ${v.reason}.`);
+      console.log(no(`Edit log broken: ${v.reason}.`));
       process.exitCode = 1;
     }
     return;
@@ -361,15 +599,16 @@ async function main() {
     }
     const sessions = store.listSessions();
     if (!sessions.length) {
-      console.log('No sessions recorded yet.');
+      console.log(c.dim('No sessions recorded yet. Start an AI coding session and it will appear here.'));
       return;
     }
-    console.log('Recent sessions:\n');
+    console.log(`\n  ${c.dim('ID'.padEnd(14))}${c.dim('Repo'.padEnd(22))}${c.dim('Events'.padStart(6))}  ${c.dim('Started')}`);
+    console.log(c.dim('  ' + '─'.repeat(60)));
     for (const s of sessions) {
       const repo = path.basename(s.root);
       const started = new Date(s.started).toLocaleString();
       const id = (s.session || 'unknown').slice(0, 12);
-      console.log(`  ${id}  ${repo.padEnd(20)} ${String(s.events).padStart(3)} events  ${started}`);
+      console.log(`  ${c.cyan(id.padEnd(14))}${repo.padEnd(22)}${c.bold(String(s.events).padStart(6))}  ${c.dim(started)}`);
     }
     return;
   }
@@ -419,12 +658,26 @@ async function main() {
     return;
   }
 
-  console.error(`Unknown command "${cmd}".`);
+  // ── Unknown command: suggest the closest match ──
+  const best = COMMANDS.map((x) => [x, levenshtein(cmd, x)]).sort((a, b) => a[1] - b[1])[0];
+  const suggestion = best && best[1] <= 3 ? ` Did you mean ${c.cyan('pawsoff ' + best[0])}?` : '';
+  console.error(`${c.red('Unknown command')} "${cmd}".${suggestion}`);
   usage();
   process.exitCode = 1;
 }
 
 main().catch((e) => {
+  // If the hook command crashes at the top level, fail closed.
+  if (process.argv[2] === 'hook') {
+    const deny = JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: `PawsOff crashed: ${e.message}. Blocking to prevent data leakage.`,
+      },
+    });
+    process.stdout.write(deny + '\n');
+  }
   console.error(`PawsOff: ${e.message}`);
   process.exitCode = 1;
 });
