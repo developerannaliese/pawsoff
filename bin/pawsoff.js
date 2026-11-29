@@ -54,7 +54,7 @@ function levenshtein(a, b) {
   return d[m][n];
 }
 
-const COMMANDS = ['init', 'check', 'rules', 'scan', 'redact', 'confirm', 'sync', 'hook', 'gateway', 'run', 'popup', 'ui', 'sessions', 'clear', 'pr-check', 'verify-log', 'help', 'version'];
+const COMMANDS = ['init', 'check', 'rules', 'scan', 'redact', 'confirm', 'sync', 'hook', 'gateway', 'run', 'popup', 'sessions', 'clear', 'pr-check', 'verify-log', 'help', 'version'];
 
 const SAMPLE_POLICY = `# PawsOff policy: which files AI coding tools may change.
 # ai_read: block   AI tools may not open, search or print these files
@@ -124,8 +124,7 @@ function usage() {
   ${c.cyan('pawsoff sync')}                   Copy hidden-file rules to all AI tools' ignore settings
   ${c.cyan('pawsoff run')} <command...>       Start the agent and run an AI tool through it
   ${c.cyan('pawsoff gateway')} [--port 4480]  Run the local redacting proxy on its own
-  ${c.cyan('pawsoff ui')} [--port 4477]       Open the local dashboard (this machine only)
-  ${c.cyan('pawsoff popup')}                  Live companion window + native notifications
+  ${c.cyan('pawsoff popup')}                  Live companion — activity, replacements, policy, settings
   ${c.cyan('pawsoff pr-check')} [options]     Check a pull request (in GitHub Actions)
   ${c.cyan('pawsoff verify-log')}             Confirm the edit log hasn't been tampered with
   ${c.cyan('pawsoff sessions')}               List recent AI sessions

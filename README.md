@@ -141,8 +141,7 @@ Detects AI-written changes (commit trailers, bot accounts, edit log), fails the 
 | `pawsoff rules` | List rules in force |
 | `pawsoff sync` | Copy hidden-file rules to all AI tools |
 | `pawsoff gateway` | Run the proxy on its own (port 4480) |
-| `pawsoff popup` | Live companion window + native notifications |
-| `pawsoff ui` | Local dashboard (this machine only) |
+| `pawsoff popup` | Live companion — activity, replacements, policy, settings |
 | `pawsoff sessions` | List recent AI sessions |
 | `pawsoff clear` | Clean up local data (`--session`, `--vault`, `--all`) |
 | `pawsoff pr-check` | Check a pull request (runs in GitHub Actions) |
