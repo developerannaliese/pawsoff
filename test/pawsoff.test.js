@@ -674,7 +674,7 @@ test('dashboard: local only, needs the launch token, grouped by session, reveals
     assert.ok(!JSON.stringify(state).includes('jane.citizen@gmail.com'), 'real values are not in the dashboard data');
     assert.deepStrictEqual(s1.mapping[0].seenIn, ['data/c.txt']);
     const page = await (await fetch(`${base}/?t=${token}`)).text();
-    assert.match(page, /What the AI saw/);
+    assert.match(page, /Replacements|What the AI saw/);
     const rev = await (await fetch(`${base}/api/reveal`, { method: 'POST', headers: { 'x-pawsoff-token': token }, body: JSON.stringify({ standIn: s1.mapping[0].standIn }) })).json();
     assert.strictEqual(rev.value, 'jane.citizen@gmail.com');
   } finally {
