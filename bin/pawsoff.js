@@ -494,15 +494,35 @@ async function main() {
   }
 
   if (cmd === 'gateway' || cmd === 'run') {
+    const dir = process.cwd();
+
+    // Auto-init: if no .pawsoff.yml exists, create one with safe defaults
+    const policyFile = path.join(dir, '.pawsoff.yml');
+    if (!fs.existsSync(policyFile)) {
+      console.error(c.dim('No .pawsoff.yml found — creating one with safe defaults...'));
+      fs.writeFileSync(policyFile, SAMPLE_POLICY);
+      console.error(ok('Created .pawsoff.yml'));
+      // Auto-detect and install hooks too
+      if (fs.existsSync(path.join(dir, '.claude')) || fs.existsSync(path.join(require('os').homedir(), '.claude'))) {
+        installClaudeHooks(dir);
+        console.error(ok('Installed Claude Code hooks'));
+      }
+      try {
+        const out = sync(loadPolicy(dir));
+        if (out.written.length) console.error(ok(`Synced ignore rules to ${out.written.map(w => w.tool).join(', ')}`));
+      } catch (e) { /* sync is optional */ }
+      console.error('');
+    }
+
     const { startGateway } = require('../lib/gateway');
     const port = cmd === 'run' ? 0 : Number(argValue(args, '--port') || 4480);
-    const g = await startGateway({ root: process.cwd(), port, upstream: argValue(args, '--upstream') });
+    const g = await startGateway({ root: dir, port, upstream: argValue(args, '--upstream') });
     const base = `http://127.0.0.1:${g.port}`;
     const mode = g.policy.redact.mode === 'fake' ? 'realistic fakes' : 'placeholders';
     if (cmd === 'gateway') {
       console.log(`PawsOff agent running on ${base} (this machine only), forwarding to ${g.upstream}.`);
       console.log(`Redaction: ${g.policy.redact.enabled ? 'on' : 'off'}, ${mode}.`);
-      console.log(`\nPoint Claude Code at it:\n  export ANTHROPIC_BASE_URL=${base}\n  claude\n\nWatch it work:  pawsoff ui\nPress Ctrl+C to stop.`);
+      console.log(`\nPoint your AI tool at it:\n  export ANTHROPIC_BASE_URL=${base}\n  claude\n\nWatch it work:  pawsoff popup\nPress Ctrl+C to stop.`);
       return new Promise(() => {});
     }
     const command = args.filter((a, i) => !(a === '--upstream' || args[i - 1] === '--upstream'));
