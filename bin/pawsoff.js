@@ -98,7 +98,7 @@ rules:
 # BSBs and account numbers, addresses, dates of birth, names and secrets.
 redact:
   enabled: true
-  # mode: fake                         # realistic stand-ins (Olivia Walker, 0491 570 006) instead of [NAME_1]
+  mode: fake                           # realistic stand-ins (Olivia Walker, 0491 570 006) instead of [NAME_1]
   # types: [secret, card, medicare, tfn, abn, bank, email, phone, address, dob, name]
   # shell_output: true                 # also redact the output of every shell command
   # local_model: "ollama:llama3.2"     # extra detection by a model running on this machine
@@ -303,9 +303,10 @@ async function main() {
         worst = Math.max(worst, 2);
         continue;
       }
-      const isRedacted = shouldRedact(policy, rel);
+      // Only show redaction note if this file matches an explicit ai_read: redact rule
+      const hasRedactRule = policy.rules.some((r) => r.ai_read === 'redact' && require('../lib/glob').matchPath(r.path, rel));
       const needs = { allow: 'AI may edit', warn: 'AI may edit; logged and flagged', review: `AI edit needs human approval, then ${d.reviewers || 1} PR approval(s)`, block: 'AI may not edit' }[d.action];
-      const readNote = isRedacted ? ` ${c.blue('(PII redacted before AI reads)')}` : '';
+      const readNote = hasRedactRule ? ` ${c.blue('(PII redacted before AI reads)')}` : '';
       console.log(`${c.bold(rel)}: ${colorAction(d.action)(needs)}${readNote}${d.rules.length ? ` ${c.dim('[' + d.rules.join(', ') + ']')}` : ''}`);
       if (d.action === 'block') worst = Math.max(worst, 2);
     }
@@ -359,8 +360,8 @@ async function main() {
       // Run local model if configured
       const extraFindings = localModel ? detectWithLocalModel(text, { localModel, localModelUrl, timeoutMs: 30000 }) : [];
       const r = redact.redactText(text, { types, allowEmails, filePath: f, mode, vault, extraFindings, confirm: !!localModel });
-      total += r.count;
       if (cmd === 'redact') {
+        total += r.count;
         process.stdout.write(r.text);
         const parts = [];
         if (r.count) parts.push(`${r.count} value(s) redacted`);
@@ -373,29 +374,30 @@ async function main() {
           console.log(ok(`${c.bold(f)}: No personal or confidential data found. This file is safe for AI tools.`));
           continue;
         }
-        const findings = redact.findAll(text, { types, allowEmails, filePath: f, extraFindings });
         const lines = text.split('\n');
         const lineStarts = [];
         { let pos = 0; for (const l of lines) { lineStarts.push(pos); pos += l.length + 1; } }
         const lineOf = (offset) => { for (let i = lineStarts.length - 1; i >= 0; i--) if (offset >= lineStarts[i]) return i; return 0; };
         const maskValue = (v) => v.length <= 4 ? '•'.repeat(v.length) : v[0] + '•'.repeat(Math.min(12, v.length - 2)) + v[v.length - 1];
 
+        // Build uncertain set to avoid double-counting
+        const uncertainSet = new Set();
+        if (r.uncertain && r.uncertain.length) {
+          for (const u of r.uncertain) uncertainSet.add(`${u.start}:${u.end}`);
+        }
+
+        // Get all findings but exclude uncertain ones from confirmed groups
+        const allFindings = redact.findAll(text, { types, allowEmails, filePath: f, extraFindings });
+
         console.log(`\n${c.bold(f)}:`);
-        const groups = { high: [], med: [], low: [], unsure: [] };
-        for (const fi of findings) {
+        const groups = { high: [], med: [], low: [] };
+        for (const fi of allFindings) {
+          if (uncertainSet.has(`${fi.start}:${fi.end}`)) continue;
           const severity = fi.priority === 50 || fi.priority === -1 || HIGH_TYPES.has(fi.type)
             ? 'high' : MED_TYPES.has(fi.type) ? 'med' : 'low';
           const ln = lineOf(fi.start) + 1;
           const val = text.slice(fi.start, fi.end);
-          groups[severity].push({ label: fi.label, line: ln, masked: maskValue(val), value: val });
-        }
-        // Add uncertain findings (from local model, low confidence)
-        if (r.uncertain && r.uncertain.length) {
-          for (const u of r.uncertain) {
-            const ln = lineOf(u.start) + 1;
-            const val = text.slice(u.start, u.end);
-            groups.unsure.push({ label: u.label, line: ln, masked: maskValue(val), value: val });
-          }
+          groups[severity].push({ label: fi.label, line: ln, masked: maskValue(val) });
         }
         const showGroup = (name, color, items) => {
           if (!items.length) return;
@@ -407,16 +409,22 @@ async function main() {
         showGroup('high', c.red, groups.high);
         showGroup('medium', c.yellow, groups.med);
         showGroup('low', c.blue, groups.low);
-        if (groups.unsure.length) {
-          console.log(`  ${c.dim('UNSURE')} ${c.dim(`(${groups.unsure.length}) — PawsOff isn't sure about these:`)}`);
-          for (const it of groups.unsure) {
-            console.log(`    ${c.dim('Line ' + String(it.line).padStart(4))}  ${c.dim(it.label.padEnd(12))} ${it.masked}`);
+
+        // Show uncertain findings separately
+        if (r.uncertain && r.uncertain.length) {
+          console.log(`  ${c.dim('UNSURE')} ${c.dim(`(${r.uncertain.length}) — not sure about these:`)}`);
+          for (const u of r.uncertain) {
+            const ln = lineOf(u.start) + 1;
+            const val = text.slice(u.start, u.end);
+            console.log(`    ${c.dim('Line ' + String(ln).padStart(4))}  ${c.dim(u.label.padEnd(12))} ${maskValue(val)}`);
           }
           console.log(`\n  ${c.dim('To always redact these, run:')} ${c.cyan('pawsoff confirm ' + f)}`);
         }
 
+        const confirmed = groups.high.length + groups.med.length + groups.low.length;
         const what = Object.entries(r.summary).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(', ');
-        console.log(`\n  ${c.bold(String(r.count))} finding(s): ${what}`);
+        if (confirmed) console.log(`\n  ${c.bold(String(confirmed))} confirmed${what ? ': ' + what : ''}`);
+        total += confirmed;
       }
     }
     if (vault) vault.save();
