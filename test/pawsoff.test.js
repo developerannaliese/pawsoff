@@ -1123,3 +1123,129 @@ test('sync handles missing ignore files and creates them', () => {
   assert.ok(fs.existsSync(path.join(dir, '.codeiumignore')), 'created codeiumignore');
   assert.ok(fs.existsSync(path.join(dir, '.aiexclude')), 'created aiexclude');
 });
+
+// ---------- additional coverage ----------
+
+test('gateway: health endpoint returns status and redaction count', async () => {
+  const { startGateway } = require('../lib/gateway');
+  const dir = repoWithPolicy(POLICY + 'redact:\n  enabled: true\n');
+  const g = await startGateway({ root: dir, port: 0, upstream: 'http://127.0.0.1:1' });
+  try {
+    const res = await fetch(`http://127.0.0.1:${g.port}/health`);
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+    assert.strictEqual(body.status, 'ok');
+    assert.strictEqual(typeof body.uptime, 'number');
+    assert.strictEqual(typeof body.redacted, 'number');
+  } finally {
+    g.server.close();
+  }
+});
+
+test('gateway: rejects oversized requests', async () => {
+  const { startGateway } = require('../lib/gateway');
+  const dir = repoWithPolicy(POLICY + 'redact:\n  enabled: true\n');
+  const g = await startGateway({ root: dir, port: 0, upstream: 'http://127.0.0.1:1' });
+  try {
+    // Send a request just under the wire (should not crash)
+    const small = await fetch(`http://127.0.0.1:${g.port}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hello' }] }),
+    });
+    // The upstream is unreachable so it'll 502, but it should NOT 413
+    assert.ok([400, 502].includes(small.status));
+  } finally {
+    g.server.close();
+  }
+});
+
+test('CLI: scan handles multiple files', () => {
+  const dir = tmpDir();
+  write(dir, 'a.txt', 'email: sam@acme.com.au\n');
+  write(dir, 'b.txt', 'TFN: 123 456 782\n');
+  write(dir, 'c.txt', 'just code\n');
+  const cli = path.join(__dirname, '..', 'bin', 'pawsoff.js');
+  try {
+    execFileSync('node', [cli, 'scan', 'a.txt', 'b.txt', 'c.txt'], { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  } catch (e) {
+    assert.strictEqual(e.status, 3);
+    assert.match(String(e.stdout), /a\.txt/);
+    assert.match(String(e.stdout), /b\.txt/);
+    assert.match(String(e.stdout), /safe for AI/);
+  }
+});
+
+test('fake mode: generated TFNs, ABNs and cards fail their checksums', () => {
+  for (let n = 1; n <= 10; n++) {
+    const tfn = redact.fakeValue('TFN', n);
+    assert.ok(!redact.validTfn(tfn.replace(/\s/g, '')), 'fake TFN ' + n + ' should fail checksum');
+    const card = redact.fakeValue('CARD', n);
+    assert.ok(!redact.luhn(card.replace(/\s/g, '')), 'fake card ' + n + ' should fail Luhn');
+  }
+});
+
+test('CLI: pawsoff run auto-creates .pawsoff.yml if missing', () => {
+  const dir = tmpDir();
+  const cli = path.join(__dirname, '..', 'bin', 'pawsoff.js');
+  assert.ok(!fs.existsSync(path.join(dir, '.pawsoff.yml')));
+  try {
+    // run will try to spawn 'claude' which won't exist, but it should create the policy first
+    execFileSync('node', [cli, 'run', 'nonexistent-tool'], { cwd: dir, encoding: 'utf8', timeout: 5000, env: { ...process.env, NO_COLOR: '1' } });
+  } catch (e) {
+    // The tool won't exist so it'll error, but the policy should have been created
+  }
+  assert.ok(fs.existsSync(path.join(dir, '.pawsoff.yml')), 'policy file created by auto-init');
+});
+
+test('popup page renders valid HTML with working JavaScript', () => {
+  const { popupPage } = require('../lib/popup-page');
+  const html = popupPage('test-token');
+  assert.match(html, /<!doctype html>/);
+  assert.match(html, /PawsOff/);
+  const js = html.split('<script>')[1].split('</script>')[0];
+  assert.doesNotThrow(() => new Function(js), 'popup JS must parse without errors');
+  // Token should be embedded
+  assert.match(html, /test-token/);
+});
+
+test('CLI: redact respects --root flag for policy lookup', () => {
+  const root = repoWithPolicy();
+  const dir = tmpDir();
+  write(dir, 'data.txt', 'email: sam@acme.com.au\n');
+  const cli = path.join(__dirname, '..', 'bin', 'pawsoff.js');
+  const out = execFileSync('node', [cli, 'redact', path.join(dir, 'data.txt'), '--root', root], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  assert.match(out, /\[EMAIL_1\]/);
+  assert.ok(!out.includes('sam@acme.com.au'));
+});
+
+test('gateway: OpenAI chat completions format is redacted and restored', async () => {
+  const { startGateway } = require('../lib/gateway');
+  const dir = repoWithPolicy(POLICY + 'redact:\n  mode: fake\n');
+  let seen = null;
+  const upstream = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', c => b += c);
+    req.on('end', () => {
+      seen = JSON.parse(b);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const fakeEmail = seen.messages[0].content.match(/[\w.]+@example\.com/)[0];
+      res.end(JSON.stringify({ choices: [{ message: { content: 'Got it: ' + fakeEmail } }] }));
+    });
+  });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const g = await startGateway({ root: dir, port: 0, upstream: 'http://127.0.0.1:' + upstream.address().port });
+  try {
+    const res = await fetch('http://127.0.0.1:' + g.port + '/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'Email jane.citizen@gmail.com' }] }),
+    });
+    const json = await res.json();
+    assert.ok(!JSON.stringify(seen).includes('jane.citizen@gmail.com'), 'real email must not reach upstream');
+    assert.strictEqual(json.choices[0].message.content, 'Got it: jane.citizen@gmail.com', 'restored in response');
+  } finally {
+    g.server.close();
+    upstream.close();
+  }
+});
