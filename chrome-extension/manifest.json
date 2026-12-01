@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "PawsOff",
+  "version": "0.1.0",
+  "description": "Scan for personal data before sending to AI",
+  "permissions": ["activeTab"],
+  "content_scripts": [{
+    "matches": [
+      "*://chat.openai.com/*",
+      "*://chatgpt.com/*",
+      "*://claude.ai/*",
+      "*://gemini.google.com/*",
+      "*://aistudio.google.com/*"
+    ],
+    "js": ["content.js"],
+    "css": ["pawsoff.css"]
+  }],
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
