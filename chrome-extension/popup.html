@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PawsOff</title>
+<style>
+* { box-sizing: border-box; margin: 0; }
+body {
+  width: 320px;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #fff;
+  color: #111;
+  padding: 16px;
+}
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e8e8e8;
+}
+.header img { width: 28px; height: 28px; }
+.header h1 { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
+.header .version { font-size: 11px; color: #999; margin-left: auto; }
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+.toggle-row label { font-size: 13px; font-weight: 600; }
+.toggle-row .sub { font-size: 12px; color: #777; margin-top: 1px; }
+
+/* Toggle switch */
+.switch { position: relative; width: 40px; height: 22px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider {
+  position: absolute; inset: 0;
+  background: #ccc;
+  border-radius: 22px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.slider::before {
+  content: '';
+  position: absolute;
+  width: 16px; height: 16px;
+  left: 3px; top: 3px;
+  background: #fff;
+  border-radius: 50%;
+  transition: transform 0.2s;
+}
+.switch input:checked + .slider { background: #6366F1; }
+.switch input:checked + .slider::before { transform: translateX(18px); }
+
+.stats {
+  margin-top: 14px;
+  padding: 12px;
+  background: #f9f9fb;
+  border-radius: 8px;
+  border: 1px solid #e8e8e8;
+}
+.stats h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #999; margin-bottom: 8px; }
+.stat-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  padding: 3px 0;
+}
+.stat-row .count { font-weight: 700; color: #6366F1; }
+
+.status {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.status.active {
+  background: #f0fdf4;
+  color: #166534;
+  border: 1px solid #bbf7d0;
+}
+.status.inactive {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+.status.unsupported {
+  background: #f9f9fb;
+  color: #777;
+  border: 1px solid #e8e8e8;
+}
+
+.footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #e8e8e8;
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+}
+.footer a {
+  color: #6366F1;
+  text-decoration: none;
+}
+.footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <img src="icon48.png" alt="PawsOff">
+  <h1>PawsOff</h1>
+  <span class="version" id="version">v0.1.0</span>
+</div>
+
+<div class="toggle-row">
+  <div>
+    <label for="toggle-enabled">Protection</label>
+    <div class="sub">Scan for PII before sending</div>
+  </div>
+  <label class="switch">
+    <input type="checkbox" id="toggle-enabled" checked>
+    <span class="slider"></span>
+  </label>
+</div>
+
+<div class="toggle-row">
+  <div>
+    <label for="toggle-block">Block on detect</label>
+    <div class="sub">Prevent send until reviewed</div>
+  </div>
+  <label class="switch">
+    <input type="checkbox" id="toggle-block" checked>
+    <span class="slider"></span>
+  </label>
+</div>
+
+<div id="status" class="status unsupported">
+  Checking current page...
+</div>
+
+<div class="stats">
+  <h3>Session stats</h3>
+  <div class="stat-row">
+    <span>Scans performed</span>
+    <span class="count" id="stat-scans">0</span>
+  </div>
+  <div class="stat-row">
+    <span>PII items caught</span>
+    <span class="count" id="stat-caught">0</span>
+  </div>
+  <div class="stat-row">
+    <span>Sends blocked</span>
+    <span class="count" id="stat-blocked">0</span>
+  </div>
+</div>
+
+<div class="footer">
+  <a href="https://pawsoff.mdkt.dev" target="_blank">Website</a>
+  <a href="https://github.com/developerannaliese/pawsoff" target="_blank">GitHub</a>
+  <a href="https://github.com/developerannaliese/pawsoff/issues" target="_blank">Report issue</a>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>

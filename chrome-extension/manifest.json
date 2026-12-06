@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "PawsOff — AI PII Guard",
+  "short_name": "PawsOff",
+  "version": "0.1.0",
+  "version_name": "0.1.0 Beta",
+  "description": "Scans text for personal data (emails, phone numbers, credit cards, tax file numbers, API keys) before you send it to AI chatbots like ChatGPT, Claude, and Gemini. Nothing leaves your browser.",
+  "homepage_url": "https://pawsoff.mdkt.dev",
+  "author": "PawsOff (developerannaliese)",
+
+  "permissions": [
+    "activeTab",
+    "storage",
+    "alarms"
+  ],
+
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    },
+    "default_title": "PawsOff — Click to manage PII protection"
+  },
+
+  "background": {
+    "service_worker": "background.js"
+  },
+
+  "content_scripts": [{
+    "matches": [
+      "*://chat.openai.com/*",
+      "*://chatgpt.com/*",
+      "*://claude.ai/*",
+      "*://gemini.google.com/*",
+      "*://aistudio.google.com/*",
+      "*://copilot.microsoft.com/*",
+      "*://huggingface.co/chat/*",
+      "*://poe.com/*",
+      "*://perplexity.ai/*",
+      "*://www.perplexity.ai/*"
+    ],
+    "js": ["content.js"],
+    "css": ["pawsoff.css"],
+    "run_at": "document_idle"
+  }],
+
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+
+  "minimum_chrome_version": "110"
+}
