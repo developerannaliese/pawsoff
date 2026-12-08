@@ -6,7 +6,7 @@
   "version_name": "0.1.0 Beta",
   "description": "Scans text for personal data (emails, phone numbers, credit cards, tax file numbers, API keys) before you send it to AI chatbots like ChatGPT, Claude, and Gemini. Nothing leaves your browser.",
   "homepage_url": "https://pawsoff.mdkt.dev",
-  "author": "PawsOff (developerannaliese)",
+  "author": "PawsOff",
 
   "permissions": [
     "activeTab",
