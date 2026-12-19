@@ -2023,7 +2023,7 @@ describe('License Gating E2E', () => {
       assert.fail('should have thrown');
     } catch (e) {
       assert.equal(e.code, 'LICENSE_REQUIRED');
-      assert.equal(e.feature, 'transparent-proxy');
+      assert.equal(e.feature, 'rbac');
     }
   });
 
