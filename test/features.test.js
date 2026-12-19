@@ -1276,7 +1276,7 @@ test('7. License Gating', async (t) => {
       assert.fail('Should have thrown');
     } catch (e) {
       assert.strictEqual(e.code, 'LICENSE_REQUIRED');
-      assert.strictEqual(e.feature, 'transparent-proxy');
+      assert.strictEqual(e.feature, 'rbac');
     }
   });
 
