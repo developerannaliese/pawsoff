@@ -1,5 +1,12 @@
 'use strict';
 
+// Skip enterprise tests when _enterprise/ modules aren't available (e.g. CI)
+function tryRequire(mod) {
+  try { return require(mod); } catch (e) { return null; }
+}
+const ENTERPRISE_AVAILABLE = !!tryRequire('../_enterprise/compliance');
+
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // PawsOff End-to-End and Enterprise Test Suite
 // Uses Node's built-in test runner (node:test + node:assert).
@@ -1284,7 +1291,7 @@ describe('OCR and Extract E2E', () => {
 // 7. Compliance E2E
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-describe('Compliance E2E', () => {
+(ENTERPRISE_AVAILABLE ? describe : describe.skip)('Compliance E2E', () => {
   let proj;
 
   before(() => {
@@ -1470,7 +1477,7 @@ describe('Compliance E2E', () => {
 // 8. Classification E2E
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-describe('Classification E2E', () => {
+(ENTERPRISE_AVAILABLE ? describe : describe.skip)('Classification E2E', () => {
   let tmpDir;
 
   before(() => {
@@ -1574,7 +1581,7 @@ describe('Classification E2E', () => {
 // 9. Remote Policy E2E
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-describe('Remote Policy E2E', () => {
+(ENTERPRISE_AVAILABLE ? describe : describe.skip)('Remote Policy E2E', () => {
   let proj;
 
   beforeEach(() => {
@@ -2409,7 +2416,7 @@ describe('Full Pipeline E2E', () => {
 // 15. Enterprise Org Config E2E (bonus section)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-describe('Enterprise Org Config E2E', () => {
+(ENTERPRISE_AVAILABLE ? describe : describe.skip)('Enterprise Org Config E2E', () => {
   const enterprise = require('../lib/enterprise');
 
   it('validateOrgConfig with valid config succeeds', () => {
@@ -2523,7 +2530,7 @@ describe('Enterprise Org Config E2E', () => {
 // 16. Company Prompts E2E (bonus section)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-describe('Company Prompts E2E', () => {
+(ENTERPRISE_AVAILABLE ? describe : describe.skip)('Company Prompts E2E', () => {
   it('generateTrainingData produces examples from terms', () => {
     const { generateTrainingData } = require('../_enterprise/company-prompts');
     const terms = [
@@ -2562,7 +2569,7 @@ describe('Company Prompts E2E', () => {
 // 17. Ingest E2E (bonus section)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-describe('Ingest E2E', () => {
+(ENTERPRISE_AVAILABLE ? describe : describe.skip)('Ingest E2E', () => {
   let tmpDir;
 
   before(() => {
